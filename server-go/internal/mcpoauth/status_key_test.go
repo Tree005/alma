@@ -81,3 +81,44 @@ func TestStatusAndStoreResolveUUIDToServerName(t *testing.T) {
 		t.Fatalf("legacy AccessToken = %q %v", tk, ok)
 	}
 }
+
+func TestLegacyUUIDRowRevokedAndNotOrphaned(t *testing.T) {
+	m, db, _ := connRig(t)
+	m.init()
+	if _, err := db.Exec(`CREATE TABLE mcp_servers (id TEXT PRIMARY KEY, name TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mcp_servers (id, name) VALUES ('uuid-1', 'remote-mcp')`); err != nil {
+		t.Fatal(err)
+	}
+	insertLegacy := func() {
+		if _, err := db.Exec(`INSERT INTO mcp_oauth_tokens (id, server_id, access_token, refresh_token, expires_at, created_at, updated_at) VALUES ('legacy', 'uuid-1', ?, ?, ?, 'x', 'x')`, encrypt("old"), encrypt("ref"), time.Now().Unix()+600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A DB holding only a legacy UUID row: revoke by UUID must really delete it.
+	insertLegacy()
+	if err := m.revoke("uuid-1"); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := PrepareState(db, "remote-mcp", time.Now()); r != "no_token" || !ok {
+		t.Fatalf("revoke legacy: PrepareState = %q %v, want no_token", r, ok)
+	}
+
+	// Saving by UUID while a legacy UUID row exists must not leave an orphan.
+	insertLegacy()
+	if err := m.store.save("uuid-1", []col{{"access_token", encrypt("new")}}); err != nil {
+		t.Fatal(err)
+	}
+	var ids string
+	if err := db.QueryRow(`SELECT group_concat(server_id) FROM mcp_oauth_tokens`).Scan(&ids); err != nil || ids != "remote-mcp" {
+		t.Fatalf("server_ids after save = %q %v, want remote-mcp only", ids, err)
+	}
+	if err := m.revoke("uuid-1"); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := PrepareState(db, "remote-mcp", time.Now()); r != "no_token" || !ok {
+		t.Fatalf("revoke after save: PrepareState = %q %v, want no_token", r, ok)
+	}
+}

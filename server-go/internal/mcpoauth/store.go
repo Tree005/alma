@@ -164,6 +164,10 @@ func (s store) save(serverID string, cols []col) error {
 	names = append(names, "created_at", "updated_at")
 	args = append(args, now, now)
 	_, err = db.Exec(`INSERT INTO mcp_oauth_tokens (`+strings.Join(names, ", ")+`) VALUES (?`+strings.Repeat(", ?", len(names)-1)+`)`, args...)
+	if err == nil && key != serverID {
+		// Drop a legacy UUID row so a later revoke cannot resurrect it via g58's fallback.
+		_, err = db.Exec(`DELETE FROM mcp_oauth_tokens WHERE server_id = ?`, serverID)
+	}
 	return err
 }
 
@@ -174,9 +178,9 @@ func (s store) update(serverID string, cols []col) error {
 	return err
 }
 
-// remove is deleteMCPOAuthToken.
+// remove is deleteMCPOAuthToken: drop both the name row and any legacy UUID row.
 func (s store) remove(serverID string) error {
-	_, err := s.db().Exec(`DELETE FROM mcp_oauth_tokens WHERE server_id = ?`, s.tokenKey(serverID))
+	_, err := s.db().Exec(`DELETE FROM mcp_oauth_tokens WHERE server_id IN (?, ?)`, s.tokenKey(serverID), serverID)
 	return err
 }
 
